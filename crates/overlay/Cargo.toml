@@ -1,0 +1,52 @@
+[package]
+name = "fs-overlay"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "fs_overlay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fs-overlay-demo"
+path = "src/bin/fs-overlay-demo.rs"
+
+# Manual test target: a window with a bar moving at the display refresh rate.
+# Build with: cargo build -p fs-overlay --example moving-bar
+[[example]]
+name = "moving-bar"
+path = "tests-manual/moving_bar.rs"
+
+[dependencies]
+anyhow = "1"
+
+[dependencies.windows]
+version = "0.61"
+features = [
+  "Foundation",
+  "Graphics",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Performance",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+]

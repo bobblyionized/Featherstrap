@@ -1,0 +1,20 @@
+[
+  { "name": "DFIntCSGLevelOfDetailSwitchingDistance", "kind": "int", "group": "Geometry", "description": "Distance at which solid-modelled parts first drop to a simpler shape. 0 switches straight away." },
+  { "name": "DFIntCSGLevelOfDetailSwitchingDistanceL12", "kind": "int", "group": "Geometry", "description": "Distance for the first to second level of detail on solid-modelled parts." },
+  { "name": "DFIntCSGLevelOfDetailSwitchingDistanceL23", "kind": "int", "group": "Geometry", "description": "Distance for the second to third level of detail on solid-modelled parts." },
+  { "name": "DFIntCSGLevelOfDetailSwitchingDistanceL34", "kind": "int", "group": "Geometry", "description": "Distance for the third to fourth level of detail on solid-modelled parts." },
+  { "name": "FFlagHandleAltEnterFullscreenManually", "kind": "bool", "group": "Rendering", "description": "Lets Roblox handle Alt+Enter itself, which keeps fullscreen borderless." },
+  { "name": "DFFlagTextureQualityOverrideEnabled", "kind": "bool", "group": "Rendering", "description": "Turns on the texture quality override below." },
+  { "name": "DFIntTextureQualityOverride", "kind": "int", "group": "Rendering", "description": "Texture quality from 0 (lowest) to 3 (highest). Needs the override turned on." },
+  { "name": "FIntDebugForceMSAASamples", "kind": "int", "group": "Rendering", "description": "Anti-aliasing samples: 1 is off, 2 and 4 smooth edges at a cost." },
+  { "name": "DFFlagDisableDPIScale", "kind": "bool", "group": "Rendering", "description": "Stops Roblox scaling its interface with the Windows display scale." },
+  { "name": "FFlagDebugGraphicsPreferD3D11", "kind": "bool", "group": "Rendering", "description": "Asks Roblox to draw with Direct3D 11." },
+  { "name": "FFlagDebugGraphicsPreferVulkan", "kind": "bool", "group": "Rendering", "description": "Asks Roblox to draw with Vulkan." },
+  { "name": "FFlagDebugGraphicsPreferOpenGL", "kind": "bool", "group": "Rendering", "description": "Asks Roblox to draw with OpenGL." },
+  { "name": "FFlagDebugSkyGray", "kind": "bool", "group": "Rendering", "description": "Replaces the sky with flat gray." },
+  { "name": "DFFlagDebugPauseVoxelizer", "kind": "bool", "group": "Rendering", "description": "Stops lighting from being recalculated as things move. Lighting can look out of date." },
+  { "name": "DFIntDebugFRMQualityLevelOverride", "kind": "int", "group": "Rendering", "description": "Locks the graphics quality level from 1 (lowest) to 21 (highest), ignoring the in-game slider." },
+  { "name": "FIntFRMMaxGrassDistance", "kind": "int", "group": "Rendering", "description": "Farthest distance grass is drawn. 0 hides it." },
+  { "name": "FIntFRMMinGrassDistance", "kind": "int", "group": "Rendering", "description": "Nearest distance at which grass starts thinning out." },
+  { "name": "FIntGrassMovementReducedMotionFactor", "kind": "int", "group": "Interface", "description": "How much grass sways, as a percentage. 0 keeps it still." }
+]

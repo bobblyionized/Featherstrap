@@ -1,0 +1,26 @@
+[package]
+name = "featherstrap"
+version.workspace = true
+edition.workspace = true
+description = "A light launcher for the official Roblox client"
+
+[[bin]]
+name = "featherstrap"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fs-core = { path = "../../crates/core" }
+fs-overlay = { path = "../../crates/overlay" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+base64 = "0.22"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
