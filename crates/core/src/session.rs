@@ -310,16 +310,38 @@ pub fn recommended_low_resolution() -> Option<Resolution> {
 }
 
 pub fn pick_low_resolution(w: u32, h: u32, modes: &[Resolution]) -> Option<Resolution> {
+    pick_in_band(w, h, modes, 0.40..=0.65, true)
+}
+
+/// The smallest sensible mode, for Maximum: roughly a quarter to a half of the pixels.
+pub fn aggressive_low_resolution() -> Option<Resolution> {
+    let (w, h, _) = current_resolution()?;
+    pick_aggressive(w, h, &display_modes())
+}
+
+pub fn pick_aggressive(w: u32, h: u32, modes: &[Resolution]) -> Option<Resolution> {
+    // The smallest same-shape mode in the hard band; if the screen offers none that
+    // small, fall back to the gentler pick so Maximum still lowers something.
+    pick_in_band(w, h, modes, 0.22..=0.50, false).or_else(|| pick_low_resolution(w, h, modes))
+}
+
+fn pick_in_band(
+    w: u32,
+    h: u32,
+    modes: &[Resolution],
+    band: std::ops::RangeInclusive<f64>,
+    largest: bool,
+) -> Option<Resolution> {
     let (pixels, shape) = ((w * h) as f64, w as f64 / h as f64);
-    modes
-        .iter()
-        .filter(|m| ((m.width as f64 / m.height as f64) - shape).abs() < 0.012)
-        .filter(|m| {
-            let share = (m.width * m.height) as f64 / pixels;
-            (0.40..=0.65).contains(&share)
-        })
-        .max_by_key(|m| m.width * m.height)
-        .copied()
+    let candidates = modes.iter().filter(|m| ((m.width as f64 / m.height as f64) - shape).abs() < 0.012).filter(|m| {
+        let share = (m.width * m.height) as f64 / pixels;
+        band.contains(&share)
+    });
+    if largest {
+        candidates.max_by_key(|m| m.width * m.height).copied()
+    } else {
+        candidates.min_by_key(|m| m.width * m.height).copied()
+    }
 }
 
 const GAME_BAR_KEY: &str = "Software\\Microsoft\\GameBar";

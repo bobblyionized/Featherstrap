@@ -87,6 +87,9 @@ pub struct Config {
     pub multi_instance: bool,
     pub overlay: Overlay,
     pub motion_blur: MotionBlur,
+    /// The texture pack (look): its id from data/packs.json. Drives the screen effect the
+    /// overlay draws, and a graphics flavour applied at launch.
+    pub pack: String,
 }
 
 impl Default for Graphics {
@@ -122,6 +125,7 @@ impl Default for Config {
             multi_instance: false,
             overlay: Overlay::default(),
             motion_blur: MotionBlur::default(),
+            pack: crate::packs::DEFAULT_PACK.into(),
         }
     }
 }
@@ -198,7 +202,7 @@ pub fn preset_session(p: Preset, current: &Session) -> Session {
             eco_apps: current.eco_apps.clone(),
             pause_apps: current.pause_apps.clone(),
             disable_fso: false,
-            lower_resolution: crate::session::recommended_low_resolution().or(current.lower_resolution),
+            lower_resolution: crate::session::aggressive_low_resolution().or(current.lower_resolution),
             clean_logs: true,
             game_mode: true,
         },
@@ -253,6 +257,13 @@ impl Config {
         }
         self.graphics = preset_graphics(p);
         self.session = preset_session(p, &self.session);
+        // "Everything, looks be damned": Maximum forces the lightest look and turns the
+        // overlay's own extras off, so nothing is drawn over the game.
+        if p == Preset::Maximum {
+            self.pack = "potato".into();
+            self.motion_blur.enabled = false;
+            self.overlay.enabled = false;
+        }
         self.preset = p;
     }
 
@@ -276,6 +287,9 @@ impl Config {
         }
         if !["top-left", "top-right", "bottom-left", "bottom-right"].contains(&c.overlay.corner.as_str()) {
             c.overlay.corner = "bottom-left".into();
+        }
+        if !crate::packs::exists(&c.pack) {
+            c.pack = crate::packs::DEFAULT_PACK.into();
         }
         c
     }

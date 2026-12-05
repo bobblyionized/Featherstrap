@@ -40,6 +40,11 @@ fn overlay_options(config: &Config) -> fs_overlay::Options {
         "bottom-right" => fs_overlay::Corner::BottomRight,
         _ => fs_overlay::Corner::TopLeft,
     };
+    // fs-core and fs-overlay keep their own copies of the look types; bridge by JSON.
+    let effect = serde_json::from_str(&serde_json::to_string(&fs_core::packs::effect_for(&config.pack)).unwrap_or_default())
+        .unwrap_or_default();
+    let packs: Vec<fs_overlay::PackInfo> =
+        serde_json::from_str(&serde_json::to_string(&fs_core::packs::all()).unwrap_or_default()).unwrap_or_default();
     fs_overlay::Options {
         stats: config.overlay.enabled,
         corner,
@@ -47,6 +52,11 @@ fn overlay_options(config: &Config) -> fs_overlay::Options {
         blur_strength: config.motion_blur.strength,
         // Set FEATHERSTRAP_STATS_LOG to a file path to record one line of numbers per second.
         log_path: std::env::var_os("FEATHERSTRAP_STATS_LOG").map(PathBuf::from),
+        effect,
+        // The overlay watches this file so an in-game pack change takes effect at once.
+        pack_state_path: Some(fs_core::paths::base().join("pack_state.json")),
+        packs,
+        show_graph: true,
     }
 }
 
@@ -107,7 +117,10 @@ pub fn run(b64: Option<&String>) -> i32 {
     let came_for_a_game = args.uri.as_deref().map(launch::is_launch_uri).unwrap_or(false);
     let watch_for_leaving = config.return_home && came_for_a_game && !config.multi_instance;
 
-    let overlay_thread = (config.overlay.enabled || config.motion_blur.enabled).then(|| {
+    // The overlay runs when the readout is on, motion blur is on, or the pack paints an
+    // effect — anything that has to be drawn over the game.
+    let pack_has_effect = !fs_core::packs::effect_for(&config.pack).is_identity();
+    let overlay_thread = (config.overlay.enabled || config.motion_blur.enabled || pack_has_effect).then(|| {
         let options = overlay_options(&config);
         let stop = stop.clone();
         std::thread::spawn(move || {
@@ -116,6 +129,33 @@ pub fn run(b64: Option<&String>) -> i32 {
             }
         })
     });
+
+    // The in-game panel writes the chosen pack and motion-blur state into pack_state.json.
+    // Mirror those into config.json so a change made while playing sticks for next time.
+    let pack_mirror_thread = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut last: Option<(String, bool)> = None;
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(2));
+                if let Some(state) = fs_core::packs::read_state() {
+                    let now = (state.pack.clone(), state.motion_blur);
+                    if last.as_ref() != Some(&now) {
+                        if last.is_some() && fs_core::packs::exists(&state.pack) {
+                            let mut c = Config::load();
+                            if c.pack != state.pack || c.motion_blur.enabled != state.motion_blur {
+                                c.pack = state.pack.clone();
+                                c.motion_blur.enabled = state.motion_blur;
+                                let _ = c.save();
+                                fs_core::log(format!("in-game change saved: pack {}, blur {}", state.pack, state.motion_blur));
+                            }
+                        }
+                        last = Some(now);
+                    }
+                }
+            }
+        })
+    };
 
     let log_thread = {
         let stop = stop.clone();
@@ -218,6 +258,7 @@ pub fn run(b64: Option<&String>) -> i32 {
     if let Some(t) = overlay_thread {
         let _ = t.join();
     }
+    let _ = pack_mirror_thread.join();
     let _ = log_thread.join();
     if reopen {
         // Everything is restored by now; show Home again.

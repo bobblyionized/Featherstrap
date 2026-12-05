@@ -1,0 +1,112 @@
+[
+  {
+    "id": "potato",
+    "name": "Potato",
+    "tier": 0,
+    "cost": "free",
+    "description": "The lightest the game can look. Flat textures, no grass, frozen lighting. For the most frames on the weakest PC.",
+    "graphics": { "lowTextures": true, "noMsaa": true, "hideGrass": true, "simplifyDistant": true, "pauseVoxelizer": true, "qualityLevel": 1 },
+    "textures": "potato",
+    "effect": {}
+  },
+  {
+    "id": "low",
+    "name": "Low",
+    "tier": 1,
+    "cost": "free",
+    "description": "Small textures, no anti-aliasing, no grass. Light, but not as bare as Potato.",
+    "graphics": { "lowTextures": true, "noMsaa": true, "hideGrass": true, "simplifyDistant": true, "pauseVoxelizer": false, "qualityLevel": 1 },
+    "textures": "none",
+    "effect": {}
+  },
+  {
+    "id": "classic",
+    "name": "Classic",
+    "tier": 2,
+    "cost": "free",
+    "description": "Roblox as it comes, with no effects over it.",
+    "graphics": null,
+    "textures": "none",
+    "effect": {}
+  },
+  {
+    "id": "crisp",
+    "name": "Crisp",
+    "tier": 3,
+    "cost": "light",
+    "description": "A touch of sharpening and contrast. Cleaner edges, no real FPS cost.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "sharpen": 0.38, "contrast": 0.08 }
+  },
+  {
+    "id": "vivid",
+    "name": "Vivid",
+    "tier": 4,
+    "cost": "light",
+    "description": "Punchier colour and a little sharpening. The world pops without going heavy.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "saturation": 0.35, "contrast": 0.12, "sharpen": 0.15, "exposure": 0.03 }
+  },
+  {
+    "id": "cozy",
+    "name": "Cozy",
+    "tier": 5,
+    "cost": "light",
+    "description": "A warm, soft, golden-hour look with a gentle vignette.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "temperature": 0.4, "saturation": 0.1, "exposure": 0.06, "vignette": 0.26, "tint": [0.04, 0.0, -0.02] }
+  },
+  {
+    "id": "noir",
+    "name": "Noir",
+    "tier": 6,
+    "cost": "light",
+    "description": "Cold, near-grey and high-contrast. A moody, cinematic desaturation.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "saturation": -0.6, "contrast": 0.22, "temperature": -0.3, "vignette": 0.36 }
+  },
+  {
+    "id": "dreamy",
+    "name": "Dreamy",
+    "tier": 7,
+    "cost": "medium",
+    "description": "Soft bloom, pastel colour and a light haze. Everything glows a little.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "bloom": 0.55, "bloomThreshold": 0.68, "saturation": 0.18, "exposure": 0.1, "softness": 0.14, "vignette": 0.2, "tint": [0.03, -0.01, 0.04] }
+  },
+  {
+    "id": "cinematic",
+    "name": "Cinematic",
+    "tier": 8,
+    "cost": "medium",
+    "description": "A filmic tone with grain, a strong vignette and a hint of bloom.",
+    "graphics": null,
+    "textures": "none",
+    "effect": { "contrast": 0.18, "saturation": -0.05, "temperature": 0.1, "vignette": 0.42, "bloom": 0.28, "bloomThreshold": 0.78, "grain": 0.09, "sharpen": 0.1 }
+  },
+  {
+    "id": "vibrant",
+    "name": "Vibrant HD",
+    "tier": 9,
+    "cost": "heavy",
+    "description": "Rich saturated colour, crisp sharpening and a bright bloom. Costs frames on a weak GPU.",
+    "graphics": { "lowTextures": false, "noMsaa": false, "qualityLevel": 10 },
+    "textures": "none",
+    "effect": { "saturation": 0.5, "contrast": 0.15, "sharpen": 0.32, "bloom": 0.35, "bloomThreshold": 0.72, "exposure": 0.05 }
+  },
+  {
+    "id": "max",
+    "name": "Max Quality",
+    "tier": 10,
+    "cost": "heavy",
+    "description": "The best the game can look: highest detail, strong bloom, a soft depth haze and full colour grading. For when frames don't matter.",
+    "graphics": { "lowTextures": false, "noMsaa": false, "hideGrass": false, "simplifyDistant": false, "pauseVoxelizer": false, "qualityLevel": 21 },
+    "textures": "none",
+    "effect": { "bloom": 0.72, "bloomThreshold": 0.62, "saturation": 0.3, "contrast": 0.12, "sharpen": 0.35, "exposure": 0.08, "vignette": 0.18, "temperature": 0.05, "softness": 0.1 }
+  }
+]

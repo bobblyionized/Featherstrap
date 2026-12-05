@@ -3,30 +3,74 @@
 Crate: `crates/overlay` (`fs-overlay`, library name `fs_overlay`). Development laptop:
 i5-1145G7, Iris Xe, Windows 11 build 26300, display 1920x1200 at 60 Hz.
 
-Status as of 2026-12-03 (second round): the blur is now frame-rate independent and backs
-off at low frame rates, the FPS readout says `60+` at the display's ceiling, frames are
-counted through a few-pixel capture when nobody needs the picture, and no handle to the
-game process is held. Verified against the `moving-bar` test window; against live Roblox
-only one short stats-only run could be made (see "Verified" and "Not verified").
+Status as of 2026-12-04 (third round): the overlay now draws texture-pack looks. Besides
+motion blur it applies a **screen-effect profile** (colour grading + bloom + haze + grain)
+over the game, reads the live selection from `pack_state.json`, and shows a **collapsible,
+clickable in-game panel** (performance readout, frame-time graph, a motion-blur toggle and
+the pack list). Picking a pack or toggling blur in the panel applies the look live and
+writes the choice back to `pack_state.json`. Verified against the `moving-bar` test window
+(grading / bloom / blur dumps, a live file switch, and synthetic panel clicks); not yet
+against live Roblox this round. The second-round status (frame-rate-independent blur, `60+`
+ceiling, corner-pool counting, no handle on the game) still holds.
 
 ## Contract
 
 ```rust
 pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
-pub struct Options {
-    pub stats: bool,
-    pub corner: Corner,
-    pub motion_blur: bool,
-    pub blur_strength: f32,        // 0.0..0.95, share of the previous OUTPUT kept per 1/60 s
-    pub log_path: Option<PathBuf>, // CSV: unix_ms,fps,frame_ms,low1_fps,cpu_pct,gpu_pct,ram_mb
+
+// serde Deserialize (+ Serialize), camelCase, every field #[serde(default)]. All centred:
+// all-zero (with bloom_threshold 0.7) is the identity and does no effect passes at all.
+pub struct EffectProfile {
+    pub exposure: f32, pub contrast: f32, pub saturation: f32, pub temperature: f32,
+    pub tint: [f32; 3], pub vignette: f32, pub sharpen: f32,
+    pub bloom: f32, pub bloom_threshold: f32, pub softness: f32, pub grain: f32,
 }
+pub struct PackInfo { pub id: String, pub name: String, pub cost: String, pub effect: EffectProfile }
+pub struct PackState { pub pack: String, pub motion_blur: bool, pub blur_strength: f32, pub effect: EffectProfile }
+
+pub struct Options {
+    pub stats: bool,                      // show the in-game panel
+    pub corner: Corner,
+    pub motion_blur: bool,                // initial state; live-adjustable afterwards
+    pub blur_strength: f32,               // 0.0..0.95, share of the previous OUTPUT kept per 1/60 s
+    pub log_path: Option<PathBuf>,        // CSV: unix_ms,fps,frame_ms,low1_fps,cpu_pct,gpu_pct,ram_mb
+    pub effect: EffectProfile,            // initial effect (identity default)
+    pub pack_state_path: Option<PathBuf>, // watch this file for live pack/blur/effect changes
+    pub packs: Vec<PackInfo>,             // the panel's pack list (id, name, cost, effect)
+    pub show_graph: bool,                 // draw the frame-time sparkline
+}
+impl Default for Options { /* stats=false, identity effect, no pack state, empty packs, show_graph=true */ }
 pub fn run(pid: u32, options: Options, stop: Arc<AtomicBool>) -> anyhow::Result<()>;
 ```
 
-The public API is unchanged since the first version: same types, same fields, same
-function. Call sites need no change. What changed is the meaning of `blur_strength` (per
-1/60 s instead of per frame; identical at 60 fps) and that the blur weakens by itself at low
-frame rates. One hidden test hook exists: `fs_overlay::debug::request_dump(path, after)`.
+`run` is unchanged in signature and behaviour; `Options` gained four fields (all with
+sensible defaults via `Default`), so the one call site must be updated (see below). The
+meaning of `blur_strength` is unchanged. `EffectProfile`, `PackInfo` and `PackState` are
+public, field-for-field the same camelCase JSON as `fs_core::packs`, so `pack_state.json`
+is read straight into `PackState`. One hidden test hook exists:
+`fs_overlay::debug::request_dump(path, after)` (now dumps the composed frame to `path` and
+the panel to `path.panel.png`).
+
+### The call site (`app/src-tauri/src/watcher.rs`)
+
+`fs_core` and `fs_overlay` keep separate copies of these types, so bridge them with a serde
+round-trip (`fs_overlay::PackInfo` ignores the extra `fs_core::Pack` fields):
+
+```rust
+let effect = serde_json::from_str(&serde_json::to_string(&fs_core::packs::effect_for(&config.pack)).unwrap_or_default()).unwrap_or_default();
+let packs: Vec<fs_overlay::PackInfo> = serde_json::from_str(&serde_json::to_string(&fs_core::packs::all()).unwrap_or_default()).unwrap_or_default();
+fs_overlay::Options {
+    stats: config.overlay.enabled,
+    corner,
+    motion_blur: config.motion_blur.enabled,
+    blur_strength: config.motion_blur.strength,
+    log_path: std::env::var_os("FEATHERSTRAP_STATS_LOG").map(PathBuf::from),
+    effect,
+    pack_state_path: Some(fs_core::paths::base().join("pack_state.json")),
+    packs,
+    show_graph: true,
+}
+```
 
 `run` blocks the calling thread and:
 
@@ -73,13 +117,16 @@ Blur is treated as off when `blur_strength < 0.005`; in that case, and whenever
 
 | Part | File | Notes |
 |---|---|---|
-| run loop | `src/session.rs` | wait for window, follow it, park the blur, rebuild after device loss |
+| run loop | `src/session.rs` | wait for window, follow it, drive the live look, park the blur, rebuild after device loss |
 | blend law | `src/trail.rs` | how much of the previous output a frame keeps; unit-tested |
 | capture | `src/capture.rs` | Windows.Graphics.Capture on the HWND, free-threaded frame pool |
-| blur | `src/blur.rs` | D3D11 pass + DirectComposition swap chain + overlay window |
-| readout | `src/panel.rs` | layered GDI window, per-pixel alpha |
-| numbers | `src/stats.rs` | frame clock, PDH sampler thread, CSV |
-| window queries | `src/win.rs` | geometry, foreground, DPI, refresh rate |
+| compositor | `src/blur.rs` | D3D11 blur pass + scene ping-pong + DirectComposition swap chain + overlay window |
+| screen effect | `src/effect.rs` | grading pass + bloom (bright + separable blur) + haze |
+| look types | `src/profile.rs` | `EffectProfile`, `PackInfo`, `PackState`; identity / lerp; unit-tested |
+| live state | `src/packstate.rs` | poll + parse + write `pack_state.json` |
+| in-game panel | `src/hud.rs` | collapsible clickable layered GDI window, graph, hotkeys |
+| numbers | `src/stats.rs` | frame clock, frame-time graph ring buffer, PDH sampler thread, CSV |
+| window queries | `src/win.rs` | geometry, foreground, DPI, refresh rate, mouse-lock guess |
 | test hooks | `src/dump.rs` | dump request, trace, PNG writer |
 
 ### Capture
@@ -155,11 +202,93 @@ WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, shown with `SW_SHOWNOACTIVATE` only while 
 is the foreground window, visible and not minimized; DWM rounded corners over a framed,
 non-maximized target; device loss rebuilds the session.
 
+### Screen effects (`effect.rs`)
+
+The compositor now has two modes. With an **identity** effect it is exactly the old path:
+blur straight into the swap-chain back buffer, zero-copy history, present (and with blur off
+and the effect identity, no window at all). With an **active** effect the composed frame
+(blur, or a plain resolve of the captured client area when blur is off) is rendered into a
+full-resolution **scene** texture, then graded into the back buffer. Compose order per frame
+is therefore: captured frame -> motion blur -> effect chain -> present. The scene is a
+two-texture ping-pong so the blur can still read its previous output as history; the same
+blur shader produces it, with `keep = 0` standing in as the resolve when blur is off.
+
+The effect chain:
+
+- **One grading pass** does, in roughly gamma space: a cheap 4-tap unsharp (`sharpen`) and
+  its opposite, a soft full-frame haze (`softness`), the bloom add-back, exposure (`exp2`),
+  a white-balance `temperature` (amber↔blue) plus `tint`, contrast about mid-grey,
+  saturation about luma, a corner `vignette`, and an animated hash `grain`.
+- **Bloom** runs only when `bloom > 0`: a bright pass (threshold) and a two-pass separable
+  Gaussian at **quarter resolution** (cheap for Iris Xe), added back in the grading pass.
+- **Identity does nothing**: `EffectProfile::is_identity()` is checked every frame and the
+  effect path is never entered for it, so a "Classic" look costs what it did before.
+
+Switching between a pack and the next is a short **crossfade** (200 ms): the effect applied
+each frame is `from.lerp(&to, t)`, so a pack change ramps instead of popping. A fade that
+lands on an identity profile returns to the fast path.
+
+### Live state (`packstate.rs`)
+
+When `pack_state_path` is set the run loop polls that file ~4×/second (one `metadata` call;
+re-read only when the modified-time or length changed). A new `PackState` sets the live
+motion-blur on/off and strength and crossfades to its effect — this is how picking a pack in
+game changes the look without a relaunch. The in-game panel writes the same file (atomically,
+temp + rename) when the player changes something, so it stays the shared record of the choice.
+
+### In-game panel (`hud.rs`)
+
+One collapsible, clickable layered window in the chosen corner, replacing the always-on
+readout. Collapsed it is just an arrow tab at the screen edge; a click on the tab slides the
+panel open (animated), a second click shuts it. It shows:
+
+- the performance readout (FPS, Frame, 1% low, CPU, GPU, RAM; `60+` at the ceiling);
+- a **frame-time sparkline** of the last ~120 frames with a faint line at the refresh
+  interval, so stutters show as spikes (redrawn ~10/s; a ring buffer, unit-tested);
+- a **motion-blur toggle** and the **pack list**, each pack a row with a cost dot
+  (free = green, light = blue, medium = amber, heavy = red) and the current one highlighted.
+  Clicking a pack applies its effect live and writes the choice to `pack_state.json`;
+  toggling blur writes `motionBlur`.
+
+Style matches the old readout: dark navy translucent (`#0d1422`), text `#e7edf7`, labels
+`#9aa7bf`, accent `#6ea8ff`, Segoe UI, scaled by DPI. The arrow and cost dots are drawn by
+hand (no emoji / symbol glyphs). Drawing is a small software compositor (shapes + GDI text
+coverage) into a premultiplied bitmap shown with `UpdateLayeredWindow`.
+
+**Interaction model.** The window is `WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST |
+WS_EX_TOOLWINDOW` and never activates (`WM_MOUSEACTIVATE` → `MA_NOACTIVATE`, shown with
+`SW_SHOWNOACTIVATE`). Click-through is per-pixel via `WM_NCHITTEST`: it returns `HTCLIENT`
+only over the arrow tab (always) and over the panel body **while open**, and `HTTRANSPARENT`
+everywhere else — so collapsed, everything but the tab clicks through to the game; open, the
+panel takes clicks and the rest still clicks through. (This is the "drop `WS_EX_TRANSPARENT`
+for that region/while open" behaviour, done with hit-testing instead of toggling the style.)
+
+**Over a mouse-locked game.** When the game holds the cursor (first-person), a click may not
+reach the panel. The overlay detects this best-effort (`GetCursorInfo`: the system cursor is
+hidden) and, while the panel is open, shows a one-line hint that the hotkeys also work.
+
+### Hotkeys
+
+Global (via `RegisterHotKey` on the panel window, `MOD_NOREPEAT`), so they work even while
+the game has keyboard focus or has locked the mouse:
+
+| keys | action |
+|---|---|
+| **Ctrl+Alt+F** | show / hide the whole panel |
+| **Ctrl+Alt+Left** | previous pack |
+| **Ctrl+Alt+Right** | next pack |
+| **Ctrl+Alt+B** | toggle motion blur |
+
+Registration is best-effort (a failure is traced, not fatal). Note: on Intel graphics
+Ctrl+Alt+Arrow is the default screen-rotate shortcut and may already be taken; the mouse and
+the arrow tab are the primary interaction, the hotkeys a fallback. Hardcoded for now
+(`Options` can carry them later).
+
 ### Readout
 
-A separate small layered window in the chosen corner: FPS, Frame, 1% low, CPU, GPU, RAM.
-Panel `#0d1422` at 85 % alpha, labels `#9aa7bf`, values `#e7edf7`, FPS value `#6ea8ff`,
-"Segoe UI Variable Text" 13 px scaled by DPI. Repainted at most 4 times a second.
+The readout is now the top of the in-game panel above. FPS, Frame, 1% low, CPU, GPU, RAM.
+Panel `#0d1422` at 90 % alpha, labels `#9aa7bf`, values `#e7edf7`, FPS value `#6ea8ff`,
+Segoe UI scaled by DPI. The number rows refresh at most 4 times a second; the graph ~10/s.
 
 **What the FPS number means.**
 
@@ -204,6 +333,28 @@ that presents is reported as fully changed whether or not the pixels differ, and
 pixels would cost a read-back or a second pass, more than the pass itself. Not done.
 `FS_OVERLAY_GPU_CLASS=normal|high|realtime` overrides the class for testing.
 
+## Screen-effect cost (measured 2026-12-04, release build)
+
+Overlay-process GPU 3D share against the `moving-bar` target, `measure.ps1` over 5–6 s.
+**Caveat:** the GPU was contended during these runs (whole-system GPU 3D ~48–55 % and CPU
+~90–100 % from other work on the machine), so absolute figures are rough and one bloom
+sample mis-attributed to 0 %; treat these as orders of magnitude and relative ordering, not
+precise costs.
+
+| look | overlay-process GPU 3D | passes |
+|---|---|---|
+| no overlay (baseline) | 0.0 % | — |
+| motion blur only (identity effect, fast path) | ~2.8 % | 1 (blur → back buffer) |
+| grading only (crisp-like: sharpen + contrast + saturation) | ~4.2 % (1600×1000), ~5.3 % (1920×1200) | 2 full (resolve + grade) |
+| full bloom (max-like: bloom + grade) | ~4.2 % (within noise of grading) | 2 full + 3 quarter-res (bright + 2 blur) |
+
+So an effect roughly adds one more full-screen pass over the blur-only path; bloom's extra
+passes are quarter-resolution and sit within the measurement noise of grading here. DWM's
+composition share rose ~0.5–3 points with the overlay on. The user accepted that heavy packs
+cost frames; on an idle GPU the figures would be cleaner and should be re-measured when the
+machine is quiet. All effect work is one submission per captured frame, at the raised GPU
+scheduling class, same as the blur.
+
 ## Cost (measured 2026-12-03, release build)
 
 Blur pass, 1920x1200 borderless test window at 60 fps, GPU otherwise idle, two rounds each:
@@ -236,6 +387,39 @@ seen this round); buffers with blur are 3 capture frames + 3 swap chain buffers 
 height x 4 bytes (55 MB at 1920x1200); with the GPU idle the blur adds about 5.4 GPU points
 in total at 1920x1200 and 60 fps (overlay 3.3, the rest in DWM); nothing was measured at
 2256x1504.
+
+## Verified (2026-12-04, third round)
+
+Release build, `moving-bar` target, `FS_OVERLAY_TEST_ANY_FOREGROUND=1`, dumps inspected as
+PNGs. The look was driven through `pack_state.json` (also exercising the read path).
+
+- `cargo build -p fs-overlay` and `--release` clean, `cargo clippy -p fs-overlay
+  --all-targets` clean, `cargo test -p fs-overlay --lib`: 17 tests pass (the 7 blur tests
+  plus new ones for `EffectProfile` identity / lerp / crossfade, `pack_state.json` parsing
+  with missing fields defaulting to identity, and the frame-time graph ring buffer).
+- **Grading dump** (`--pack-state` with sharpen + contrast + saturation + warmth, no blur):
+  the grey background darkens and warms, the coloured corner squares saturate — grading
+  changes colours as expected.
+- **Bloom dump** (bloom 0.85): a clear soft halo around the white bar, background lifted —
+  bloom shows a halo around bright areas.
+- **Identity + blur dump** (classic, blur 0.7): the motion-blur trail is present and the
+  grey background is unchanged (the fast path is taken; the effect chain is skipped). Grading,
+  bloom and blur dumps are visibly distinct.
+- **Runtime file switch:** starting identity, rewriting `pack_state.json` to a bloom profile
+  mid-run, the dump taken afterwards shows the bloom halo — the file switch changed the output
+  live (via crossfade).
+- **Motion blur from `pack_state`:** blur on/off and strength read from the file and from the
+  panel toggle (the toggle wrote `motionBlur: true`).
+- **In-game panel** (dumped open): performance rows (`60+`, frame ms, 1% low), the frame-time
+  sparkline with the refresh reference line and a red spike marker, the custom toggle (shown
+  on), and the pack chips with the right cost-dot colours and the current pack highlighted.
+- **Interaction** (synthetic window messages, temp `pack_state.json`): collapsed, `WM_NCHITTEST`
+  returns `HTCLIENT` only on the tab and `HTTRANSPARENT` over the panel area (click-through);
+  after a tab click the panel area returns `HTCLIENT`; a click on a pack chip changed the
+  written pack `classic → crisp`; a click on the toggle wrote `motionBlur true`; the
+  `Ctrl+Alt+Right` hotkey (posted as `WM_HOTKEY`) cycled `crisp → vivid`.
+- `run` returns `Ok` ~0.1 s after the target closes, in every mode tried (grading, bloom,
+  blur, live-switch, interactive).
 
 ## Verified (2026-12-03)
 
@@ -299,6 +483,15 @@ taking the keyboard, mostly off-screen, with `FS_OVERLAY_TEST_ANY_FOREGROUND=1`.
 
 ## Not verified / known limits
 
+- **Third round, screen effects:** nothing was tested against live Roblox (only `moving-bar`).
+  The real-mouse-driven panel (actual cursor clicks and the real `RegisterHotKey` firing)
+  was not exercised — clicks and hotkeys were injected as posted window messages to avoid
+  stealing focus / rotating the screen while the user may be active. The screen-effect GPU
+  cost was measured on a contended GPU, so the absolute numbers are rough. The DPI-scaled
+  panel layout was only seen at this machine's DPI. The crossfade overshoot and the
+  mouse-lock hint were not captured in a dump. Whether the panel's own click-handling and
+  global hotkeys clash with Roblox's input (or Intel's Ctrl+Alt+Arrow) on a real game is
+  unknown.
 - Blur against live Roblox this round (it was closed before those runs), and the corner
   pool's count against Roblox at a known frame rate.
 - Capture above 60 Hz with blur (needs a faster display), HDR, more than one monitor or
@@ -334,8 +527,17 @@ target\release\fs-overlay-demo.exe --title "fs-overlay moving bar" --blur 0.7 --
 
 - `src/bin/fs-overlay-demo.rs`: `--pid <pid> | --title <substring> [--blur <strength>]
   [--stats] [--corner tl|tr|bl|br] [--log <csv>] [--seconds <n>] [--dump <png>]
-  [--check <s>[,<s>...]]`. `--check` prints the overlay windows' styles, who is in the
-  foreground, and how many handles the process holds on the target.
+  [--check <s>[,<s>...]] [--effect <json>] [--pack-state <path>] [--packs <json-file>]
+  [--no-graph]`. `--pack-state` and `--packs` drive the live look and the panel's pack list
+  (a `--packs` file is a JSON array of `{ id, name, cost, effect }`); `--effect` takes an
+  `EffectProfile` as JSON. `--check` prints the overlay windows' styles, the foreground, and
+  the handle count on the target. (Pass JSON through a file / `--pack-state`, not the command
+  line, when the shell strips quotes.)
+- Panel/effect testing: drive `pack_state.json` from the outside (the overlay watches it),
+  or post window messages to the panel window (class `FeatherstrapHudPanel`): `WM_NCHITTEST`
+  to check click-through, `WM_LBUTTONDOWN` at the tab / a chip / the toggle, `WM_HOTKEY`
+  (ids 1=show-hide, 2=prev, 3=next, 4=blur). The scratch helper used this round lives outside
+  the crate.
 - `tests-manual/moving_bar.rs` (example `moving-bar`): D3D11 flip-model window with a
   sweeping bar and corner markers. New this round: `--bar`, `--pps` (speed by the clock),
   `--fps-after`, `--hitch`, `--tearing` (present like an uncapped game), `--pos`,
@@ -345,7 +547,10 @@ target\release\fs-overlay-demo.exe --title "fs-overlay moving bar" --blur 0.7 --
 
 ## Dependencies
 
-Unchanged: `anyhow = "1"` and `windows = "0.61"` with the features listed in
-`crates/overlay/Cargo.toml` (no feature was added this round). Linked directly:
+`anyhow = "1"`, `windows = "0.61"`, and new this round `serde = { version = "1", features =
+["derive"] }` + `serde_json = "1"` (for `EffectProfile` / `PackInfo` / `PackState` and
+`pack_state.json`). The `windows` features already covered the panel's input and hotkey
+calls (`Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging`); no feature was
+added. Linked directly:
 `D3DKMTGetProcessSchedulingPriorityClass` / `D3DKMTSetProcessSchedulingPriorityClass`
 (gdi32), and in the demo `QueryProcessCycleTime`.

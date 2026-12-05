@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::Frame;
 use crate::dump::{trace, write_png};
+use crate::effect::EffectChain;
+use crate::profile::EffectProfile;
 use crate::trail::Blend;
 use crate::win::Geometry;
 
@@ -248,6 +250,29 @@ struct Targets {
     height: u32,
 }
 
+/// Two full-resolution textures used only when a screen effect is active: the blur (or a
+/// plain resolve when blur is off) renders the composed frame into one, reading the other
+/// as its history, and the effect chain grades it into the back buffer. Without an effect
+/// the frame goes straight to the back buffer as before (the zero-copy `History` path).
+struct Scene {
+    // The render-target and shader-resource views each keep their texture alive, so the
+    // textures themselves need not be held.
+    targets: [ID3D11RenderTargetView; 2],
+    views: [ID3D11ShaderResourceView; 2],
+    /// Index to write this frame; the other index is the previous frame's output.
+    next: usize,
+    width: u32,
+    height: u32,
+}
+
+/// Whether the last frame went through the plain blur path or the effect chain. A change
+/// restarts the history, since the two paths keep it in different textures.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Fast,
+    Effect,
+}
+
 pub(crate) enum Drawn {
     Ok { became_visible: bool },
     DeviceLost,
@@ -278,6 +303,11 @@ pub(crate) struct BlurOverlay {
     linear_sampler: ID3D11SamplerState,
     rasterizer: ID3D11RasterizerState,
     targets: Option<Targets>,
+    /// The post-process chain, and the ping-pong textures it reads; both present only while
+    /// a non-identity effect is in use.
+    effect: EffectChain,
+    scene: Option<Scene>,
+    mode: Mode,
     /// Shader views of the capture pool's textures, by texture address.
     frame_views: Vec<(usize, ID3D11ShaderResourceView)>,
     placed: (i32, i32, i32, i32),
@@ -376,6 +406,8 @@ impl BlurOverlay {
         let mut rasterizer = None;
         gfx.device.CreateRasterizerState(&raster_desc, Some(&mut rasterizer))?;
 
+        let effect = EffectChain::new(&gfx.device, &gfx.context)?;
+
         Ok(Self {
             hwnd,
             device: gfx.device.clone(),
@@ -392,6 +424,9 @@ impl BlurOverlay {
             linear_sampler: sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT)?,
             rasterizer: rasterizer.ok_or_else(|| anyhow!("rasterizer state"))?,
             targets: None,
+            effect,
+            scene: None,
+            mode: Mode::Fast,
             frame_views: Vec::new(),
             placed: (0, 0, 0, 0),
             rounded: None,
@@ -425,12 +460,13 @@ impl BlurOverlay {
         self.blended == 0
     }
 
-    /// Blends `frame` into the output and presents it over the target's client area.
-    pub(crate) fn draw(&mut self, frame: &Frame, geo: &Geometry, blend: Blend) -> Result<Drawn> {
-        unsafe { self.draw_inner(frame, geo, blend) }
+    /// Composes `frame` and presents it over the target's client area: motion blur (when
+    /// `blur_on`) then the screen `effect` (when it is not identity), in that order.
+    pub(crate) fn draw(&mut self, frame: &Frame, geo: &Geometry, blend: Blend, effect: &EffectProfile, blur_on: bool) -> Result<Drawn> {
+        unsafe { self.draw_inner(frame, geo, blend, effect, blur_on) }
     }
 
-    unsafe fn draw_inner(&mut self, frame: &Frame, geo: &Geometry, blend: Blend) -> Result<Drawn> {
+    unsafe fn draw_inner(&mut self, frame: &Frame, geo: &Geometry, blend: Blend, effect: &EffectProfile, blur_on: bool) -> Result<Drawn> {
         let (width, height) = (geo.w.max(1) as u32, geo.h.max(1) as u32);
         if self.targets.as_ref().is_none_or(|t| t.width != width || t.height != height) {
             if let Err(e) = self.resize(width, height) {
@@ -452,6 +488,18 @@ impl BlurOverlay {
             self.rounded = Some(geo.rounded);
         }
 
+        // The effect path keeps its history in its own textures; switching paths starts the
+        // history over so a stale picture is never blended across the change.
+        let want_mode = if effect.is_identity() { Mode::Fast } else { Mode::Effect };
+        if want_mode != self.mode {
+            self.mode = want_mode;
+            self.blended = 0;
+            self.params = None;
+            if want_mode == Mode::Fast {
+                self.scene = None;
+            }
+        }
+
         let mut texture_desc = D3D11_TEXTURE2D_DESC::default();
         frame.texture.GetDesc(&mut texture_desc);
         let (tex_w, tex_h) = (texture_desc.Width.max(1) as f32, texture_desc.Height.max(1) as f32);
@@ -471,8 +519,10 @@ impl BlurOverlay {
         }
         let params = Params {
             uv_map: [scale_x / tex_w, scale_y / tex_h, geo.off_x as f32 * scale_x / tex_w, geo.off_y as f32 * scale_y / tex_h],
-            keep: if self.blended == 0 { 0.0 } else { blend.keep },
-            tail_cut: blend.tail_cut,
+            // With blur off (effect only) keep is 0: the pass becomes a plain resolve of the
+            // captured client area into the scene texture.
+            keep: if blur_on && self.blended != 0 { blend.keep } else { 0.0 },
+            tail_cut: if blur_on { blend.tail_cut } else { 0.0 },
             unused: [0.0; 2],
         };
         if self.params != Some(params) {
@@ -481,31 +531,67 @@ impl BlurOverlay {
         }
 
         let frame_view = self.frame_view(&frame.texture)?;
-        let Some(targets) = self.targets.as_mut() else { return Err(anyhow!("no render target")) };
-        let (render_target, history_view) = match &targets.history {
-            History::SwapChain(view) => (targets.back_target.clone(), view.clone()),
-            History::Copy { targets: rtvs, views, next, .. } => (rtvs[*next].clone(), views[1 - *next].clone()),
-        };
-
-        let context = &self.context;
+        let sampler = if scaled { self.linear_sampler.clone() } else { self.point_sampler.clone() };
         let viewport = D3D11_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() };
-        context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context.IASetInputLayout(None);
-        context.VSSetShader(&self.vertex_shader, None);
-        context.PSSetShader(&self.pixel_shader, None);
-        context.PSSetConstantBuffers(0, Some(&[Some(self.params_buffer.clone())]));
-        context.PSSetSamplers(0, Some(&[Some(if scaled { self.linear_sampler.clone() } else { self.point_sampler.clone() })]));
-        context.RSSetState(&self.rasterizer);
-        context.RSSetViewports(Some(&[viewport]));
-        context.OMSetRenderTargets(Some(&[Some(render_target)]), None);
-        context.PSSetShaderResources(0, Some(&[Some(frame_view), Some(history_view)]));
-        context.Draw(3, 0);
-        context.PSSetShaderResources(0, Some(&[None, None]));
-        context.OMSetRenderTargets(None, None);
 
-        if let History::Copy { textures, next, .. } = &mut targets.history {
-            context.CopyResource(&targets.back_buffer, &textures[*next]);
-            *next = 1 - *next;
+        match self.mode {
+            Mode::Fast => {
+                let Some(targets) = self.targets.as_mut() else { return Err(anyhow!("no render target")) };
+                let (render_target, history_view) = match &targets.history {
+                    History::SwapChain(view) => (targets.back_target.clone(), view.clone()),
+                    History::Copy { targets: rtvs, views, next, .. } => (rtvs[*next].clone(), views[1 - *next].clone()),
+                };
+                let context = &self.context;
+                context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.IASetInputLayout(None);
+                context.VSSetShader(&self.vertex_shader, None);
+                context.PSSetShader(&self.pixel_shader, None);
+                context.PSSetConstantBuffers(0, Some(&[Some(self.params_buffer.clone())]));
+                context.PSSetSamplers(0, Some(&[Some(sampler)]));
+                context.RSSetState(&self.rasterizer);
+                context.RSSetViewports(Some(&[viewport]));
+                context.OMSetRenderTargets(Some(&[Some(render_target)]), None);
+                context.PSSetShaderResources(0, Some(&[Some(frame_view), Some(history_view)]));
+                context.Draw(3, 0);
+                context.PSSetShaderResources(0, Some(&[None, None]));
+                context.OMSetRenderTargets(None, None);
+                if let History::Copy { textures, next, .. } = &mut targets.history {
+                    context.CopyResource(&targets.back_buffer, &textures[*next]);
+                    *next = 1 - *next;
+                }
+            }
+            Mode::Effect => {
+                self.ensure_scene(width, height)?;
+                let (prev, scene_rtv, hist_view, scene_view) = {
+                    let scene = self.scene.as_ref().ok_or_else(|| anyhow!("no scene target"))?;
+                    let cur = scene.next;
+                    let prev = 1 - cur;
+                    (prev, scene.targets[cur].clone(), scene.views[prev].clone(), scene.views[cur].clone())
+                };
+                let back_target = self.targets.as_ref().ok_or_else(|| anyhow!("no render target"))?.back_target.clone();
+                // Blur (or plain resolve) the captured client area into this frame's scene
+                // texture, reading the previous scene as history.
+                let history = (self.blended != 0).then_some(hist_view);
+                let context = &self.context;
+                context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.IASetInputLayout(None);
+                context.VSSetShader(&self.vertex_shader, None);
+                context.PSSetShader(&self.pixel_shader, None);
+                context.PSSetConstantBuffers(0, Some(&[Some(self.params_buffer.clone())]));
+                context.PSSetSamplers(0, Some(&[Some(sampler)]));
+                context.RSSetState(&self.rasterizer);
+                context.RSSetViewports(Some(&[viewport]));
+                context.OMSetRenderTargets(Some(&[Some(scene_rtv)]), None);
+                context.PSSetShaderResources(0, Some(&[Some(frame_view), history]));
+                context.Draw(3, 0);
+                context.PSSetShaderResources(0, Some(&[None, None]));
+                context.OMSetRenderTargets(None, None);
+                // Grade the scene into the back buffer.
+                self.effect.apply(&scene_view, &back_target, width, height, effect)?;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.next = prev;
+                }
+            }
         }
 
         if let Some(path) = crate::dump::frame_due() {
@@ -555,6 +641,38 @@ impl BlurOverlay {
         }
         self.frame_views.push((key, view.clone()));
         Ok(view)
+    }
+
+    /// Makes sure the effect-mode scene ping-pong exists at this size. Rebuilding it leaves
+    /// no valid history, so the blend restarts.
+    unsafe fn ensure_scene(&mut self, width: u32, height: u32) -> Result<()> {
+        if self.scene.as_ref().is_some_and(|s| s.width == width && s.height == height) {
+            return Ok(());
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let make = || -> Result<(ID3D11Texture2D, ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
+            let (mut texture, mut target, mut view) = (None, None, None);
+            self.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+            let texture = texture.ok_or_else(|| anyhow!("scene texture"))?;
+            self.device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
+            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            Ok((texture, target.ok_or_else(|| anyhow!("scene target"))?, view.ok_or_else(|| anyhow!("scene view"))?))
+        };
+        let (a, b) = (make()?, make()?);
+        trace!("effect: scene {width}x{height}");
+        self.scene = Some(Scene { targets: [a.1, b.1], views: [a.2, b.2], next: 0, width, height });
+        self.blended = 0;
+        Ok(())
     }
 
     unsafe fn resize(&mut self, width: u32, height: u32) -> Result<()> {

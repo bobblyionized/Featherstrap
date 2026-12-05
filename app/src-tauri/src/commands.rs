@@ -273,6 +273,24 @@ pub fn cursors_use(id: Option<String>) -> Result<mods::ModsInfo, String> {
     Ok(mods::list())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackCard {
+    id: String,
+    name: String,
+    tier: u32,
+    cost: String,
+    description: String,
+}
+
+#[tauri::command]
+pub fn packs_list() -> Vec<PackCard> {
+    fs_core::packs::all()
+        .into_iter()
+        .map(|p| PackCard { id: p.id, name: p.name, tier: p.tier, cost: p.cost, description: p.description })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn home_search(query: String) -> Result<Vec<fs_core::home::Game>, String> {
     tauri::async_runtime::spawn_blocking(move || fs_core::home::search(&query))

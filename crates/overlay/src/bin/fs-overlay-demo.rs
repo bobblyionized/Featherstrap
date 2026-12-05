@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fs_overlay::{Corner, Options};
+use fs_overlay::{Corner, EffectProfile, Options, PackInfo};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessId, GetProcessTimes};
@@ -25,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 fn usage() -> ! {
     eprintln!(
         "usage: fs-overlay-demo --pid <pid> | --title <substring> [--blur <strength>] [--stats] \
-         [--corner tl|tr|bl|br] [--log <csv>] [--seconds <n>] [--dump <png>] [--check <s>[,<s>...]]"
+         [--corner tl|tr|bl|br] [--log <csv>] [--seconds <n>] [--dump <png>] [--check <s>[,<s>...]] \
+         [--effect <json>] [--pack-state <path>] [--packs <json-file>] [--no-graph]"
     );
     std::process::exit(2);
 }
@@ -128,7 +129,7 @@ fn cycles() -> u64 {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut pid, mut title) = (None::<u32>, None::<String>);
-    let mut options = Options { stats: false, corner: Corner::TopLeft, motion_blur: false, blur_strength: 0.0, log_path: None };
+    let mut options = Options::default();
     let (mut seconds, mut dump, mut checks) = (None::<f64>, None::<PathBuf>, Vec::<f64>::new());
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage());
@@ -153,6 +154,25 @@ fn main() {
             "--seconds" => seconds = Some(value().parse().unwrap_or_else(|_| usage())),
             "--dump" => dump = Some(PathBuf::from(value())),
             "--check" => checks = value().split(',').map(|s| s.parse().unwrap_or_else(|_| usage())).collect(),
+            "--effect" => {
+                options.effect = serde_json::from_str::<EffectProfile>(&value()).unwrap_or_else(|e| {
+                    eprintln!("bad --effect json: {e}");
+                    std::process::exit(2);
+                })
+            }
+            "--pack-state" => options.pack_state_path = Some(PathBuf::from(value())),
+            "--packs" => {
+                let path = value();
+                let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                    eprintln!("cannot read --packs file {path}: {e}");
+                    std::process::exit(2);
+                });
+                options.packs = serde_json::from_str::<Vec<PackInfo>>(&text).unwrap_or_else(|e| {
+                    eprintln!("bad --packs json: {e}");
+                    std::process::exit(2);
+                });
+            }
+            "--no-graph" => options.show_graph = false,
             _ => usage(),
         }
     }

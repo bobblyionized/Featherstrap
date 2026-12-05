@@ -63,6 +63,7 @@ fn main() {
             commands::fonts_use,
             commands::cursors_list,
             commands::cursors_use,
+            commands::packs_list,
             account::account_sign_in,
             account::account_sign_out,
             account::join_friend,

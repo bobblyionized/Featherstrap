@@ -270,7 +270,22 @@ let config: Config = {
   overlay: { enabled: false, corner: 'bottom-left' },
   motionBlur: { enabled: false, strength: 0.5 },
   returnHome: true,
+  pack: 'classic',
 };
+
+const packsData: import('./api').Pack[] = [
+  { id: 'potato', name: 'Potato', tier: 0, cost: 'free', description: 'The lightest the game can look. Flat textures, no grass, frozen lighting.' },
+  { id: 'low', name: 'Low', tier: 1, cost: 'free', description: 'Small textures, no anti-aliasing, no grass.' },
+  { id: 'classic', name: 'Classic', tier: 2, cost: 'free', description: 'Roblox as it comes, with no effects over it.' },
+  { id: 'crisp', name: 'Crisp', tier: 3, cost: 'light', description: 'A touch of sharpening and contrast. No real FPS cost.' },
+  { id: 'vivid', name: 'Vivid', tier: 4, cost: 'light', description: 'Punchier colour and a little sharpening.' },
+  { id: 'cozy', name: 'Cozy', tier: 5, cost: 'light', description: 'A warm, soft, golden-hour look with a gentle vignette.' },
+  { id: 'noir', name: 'Noir', tier: 6, cost: 'light', description: 'Cold, near-grey and high-contrast. A moody look.' },
+  { id: 'dreamy', name: 'Dreamy', tier: 7, cost: 'medium', description: 'Soft bloom, pastel colour and a light haze.' },
+  { id: 'cinematic', name: 'Cinematic', tier: 8, cost: 'medium', description: 'A filmic tone with grain, a strong vignette and a hint of bloom.' },
+  { id: 'vibrant', name: 'Vibrant HD', tier: 9, cost: 'heavy', description: 'Rich saturated colour, crisp sharpening and a bright bloom.' },
+  { id: 'max', name: 'Max Quality', tier: 10, cost: 'heavy', description: 'The best the game can look: highest detail, strong bloom, a soft haze and full grading.' },
+];
 
 let install: InstallInfo = {
   installedVersion: scenario.has('fresh') ? null : installedVersion,
@@ -1042,9 +1057,15 @@ export async function invoke(command: string, args?: Args): Promise<unknown> {
           graphics: clone(presets[preset].graphics),
           session: { ...clone(presets[preset].session), ecoApps: keepApps, pauseApps: keepPaused },
         };
+        if (preset === 'maximum') {
+          config = { ...config, pack: 'potato', motionBlur: { ...config.motionBlur, enabled: false }, overlay: { ...config.overlay, enabled: false } };
+        }
       }
       return snapshot();
     }
+
+    case 'packs_list':
+      return clone(packsData);
 
     case 'check_update': {
       await wait(1100);

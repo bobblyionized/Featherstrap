@@ -122,6 +122,22 @@ pub fn prepare(config: &Config, uri_channel: Option<&str>, progress: &(dyn Fn(Pr
     State { installed_version: Some(version.clone()), channel: channel.clone() }.save();
 
     say("applying", "Writing your settings", None);
+    // The chosen pack can carry a graphics flavour; fold it over the user's graphics
+    // before the allowlisted flags are worked out.
+    let mut config = config.clone();
+    if let Some(pack) = crate::packs::get(&config.pack) {
+        config.graphics = crate::packs::graphics_for(&pack, &config.graphics);
+        if pack.textures == "potato" {
+            if let Err(e) = crate::mods::apply_texture_set("potato", &version_dir) {
+                crate::log(format!("potato textures not applied: {e}"));
+            }
+        } else {
+            crate::mods::clear_texture_set(&version_dir);
+        }
+    }
+    let config = &config;
+    // The overlay reads this to draw the pack's screen effect and motion blur, live.
+    crate::packs::write_state(&config.pack, config.motion_blur.enabled, config.motion_blur.strength);
     let allow = flags::allowlist();
     let (effective, ignored) = flags::effective(config, &allow);
     if !ignored.is_empty() {

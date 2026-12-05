@@ -16,6 +16,7 @@ pub mod logwatch;
 pub mod manifest;
 pub mod mods;
 pub mod multi;
+pub mod packs;
 pub mod paths;
 pub mod pcinfo;
 pub mod process;

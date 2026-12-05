@@ -59,6 +59,12 @@ impl Trail {
         Self { strength: strength.clamp(0.0, 0.95), intervals: [0.0; WINDOW], count: 0, next: 0, fade: 1.0, fade_disabled, cut_owed: 0.0 }
     }
 
+    /// Change the blur strength live (the in-game panel and `pack_state.json` can both do
+    /// this between frames). The frame-rate estimate and fade are left running.
+    pub(crate) fn set_strength(&mut self, strength: f32) {
+        self.strength = strength.clamp(0.0, 0.95);
+    }
+
     /// Feed the time between two consecutive frames of the game (every captured frame,
     /// drawn or not).
     pub(crate) fn observe(&mut self, interval_ms: f32) {

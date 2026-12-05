@@ -150,11 +150,84 @@ const sizeKey = (size: Resolution) => `${size.width}x${size.height}`;
 
 // ---------- page ----------
 
+// ---------- texture packs (looks) ----------
+
+const costLabel: Record<string, string> = { free: 'Free', light: 'Light', medium: 'Costs frames', heavy: 'Heavy' };
+
+function packPicker(): Part {
+  let packs: import('../api').Pack[] = [];
+  let requested = false;
+  let selected = '';
+
+  const row = h('div', { class: 'packs', role: 'radiogroup', 'aria-label': 'Texture pack' });
+  const note = h('p', { class: 'sub packnote' });
+
+  function render(): void {
+    const cards = packs.map((pack) => {
+      const chosen = pack.id === selected;
+      const card = h(
+        'button',
+        { type: 'button', class: 'packcard', role: 'radio', 'aria-checked': chosen ? 'true' : 'false' },
+        h('span', { class: `cost-dot cost-${pack.cost}`, 'aria-hidden': 'true' }),
+        h('strong', null, pack.name),
+        h('span', { class: 'packdesc' }, pack.description),
+        h('span', { class: 'packcost' }, costLabel[pack.cost] ?? pack.cost),
+      );
+      card.addEventListener('click', () => edit((config) => void (config.pack = pack.id)));
+      return card;
+    });
+    row.replaceChildren(...cards);
+  }
+
+  return {
+    el: h(
+      'section',
+      { class: 'group' },
+      h(
+        'header',
+        null,
+        h('h2', null, 'Look'),
+        h('span', { class: 'sub' }, 'Changes live in game. Textures and quality apply next launch.'),
+      ),
+      row,
+      note,
+    ),
+    sync(state) {
+      if (!requested) {
+        requested = true;
+        void api.packsList().then((list) => {
+          packs = list;
+          render();
+        });
+      }
+      if (state.config.pack !== selected) {
+        selected = state.config.pack;
+        render();
+      }
+      const current = packs.find((p) => p.id === selected);
+      if (current && (current.cost === 'medium' || current.cost === 'heavy')) {
+        note.textContent = `${current.name} draws effects over the game, which costs some frames on this PC.`;
+        note.hidden = false;
+      } else {
+        note.hidden = true;
+      }
+    },
+  };
+}
+
 export function createPerformance(): Page {
   let modes: Resolution[] | null = null;
   let modesRequested = false;
 
   const presets = presetPicker();
+  const look = packPicker();
+
+  const motionBlur = switchRow({
+    name: 'Motion blur',
+    desc: 'Blends each frame with the ones before it, like Minecraft clients. Drawn over the game from outside; it costs a little and adds about one frame of delay. You can also toggle it from the in-game panel.',
+    get: (state) => state.config.motionBlur.enabled,
+    set: (on) => store.updateConfig((config) => void (config.motionBlur.enabled = on)),
+  });
 
   const graphics = group('Graphics', "Written to Roblox's settings before launch", [
     graphicsSwitch(
@@ -294,17 +367,23 @@ export function createPerformance(): Page {
     ),
   ]);
 
+  const onScreen = group('On screen', 'Drawn over the game while you play', [motionBlur]);
+
   const el = h(
     'section',
     { class: 'page', id: 'performance' },
-    pageHead('Performance', 'Pick a preset, then adjust anything below.'),
+    pageHead('Performance', 'Pick a preset and a look, then adjust anything below.'),
     presets.el,
+    look.el,
+    onScreen.el,
     graphics.el,
     windows.el,
   );
 
   function sync(state: AppState): void {
     presets.sync(state);
+    look.sync(state);
+    onScreen.sync(state);
     graphics.sync(state);
     windows.sync(state);
   }

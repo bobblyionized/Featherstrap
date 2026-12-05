@@ -42,6 +42,54 @@ pub(crate) struct FrameStats {
     pub low1_fps: f32,
 }
 
+/// Number of recent frame-time samples the sparkline keeps.
+pub(crate) const GRAPH_SAMPLES: usize = 120;
+
+/// A small ring buffer of the most recent frame-time samples (milliseconds) for the
+/// in-panel sparkline. Oldest samples fall off once it is full; `ordered` reads them back
+/// oldest-first so the graph scrolls left to right. Pure arithmetic, unit-tested.
+#[derive(Clone)]
+pub(crate) struct FrameGraph {
+    samples: [f32; GRAPH_SAMPLES],
+    len: usize,
+    next: usize,
+}
+
+impl Default for FrameGraph {
+    fn default() -> Self {
+        Self { samples: [0.0; GRAPH_SAMPLES], len: 0, next: 0 }
+    }
+}
+
+impl FrameGraph {
+    /// Record one frame's duration in milliseconds. Non-finite or non-positive values and
+    /// long idle gaps (over a quarter second: the window hidden or a pause, not a frame)
+    /// are dropped so they do not swamp the graph's scale.
+    pub(crate) fn push(&mut self, ms: f32) {
+        if !(ms > 0.0 && ms < 250.0) {
+            return;
+        }
+        self.samples[self.next] = ms;
+        self.next = (self.next + 1) % GRAPH_SAMPLES;
+        self.len = (self.len + 1).min(GRAPH_SAMPLES);
+    }
+
+    /// The samples oldest-first.
+    pub(crate) fn ordered(&self) -> Vec<f32> {
+        if self.len < GRAPH_SAMPLES {
+            self.samples[..self.len].to_vec()
+        } else {
+            // Full: the oldest is at `next`, wrapping around.
+            self.samples[self.next..].iter().chain(&self.samples[..self.next]).copied().collect()
+        }
+    }
+
+    /// The largest sample currently held (0 when empty).
+    pub(crate) fn max(&self) -> f32 {
+        self.samples[..self.len].iter().copied().fold(0.0f32, f32::max)
+    }
+}
+
 /// Timestamps (100 ns performance-counter ticks) of the frames the target window showed.
 pub(crate) struct FrameClock {
     frames: Mutex<VecDeque<i64>>,
@@ -380,4 +428,54 @@ fn system_times() -> Option<(u64, u64)> {
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
     let wide = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
     Some((wide(idle), wide(kernel) + wide(user)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_starts_empty() {
+        let g = FrameGraph::default();
+        assert_eq!(g.max(), 0.0);
+        assert!(g.ordered().is_empty());
+    }
+
+    #[test]
+    fn graph_keeps_order_before_it_is_full() {
+        let mut g = FrameGraph::default();
+        for ms in [16.7, 17.0, 33.3, 16.6] {
+            g.push(ms);
+        }
+        assert_eq!(g.ordered(), vec![16.7, 17.0, 33.3, 16.6]);
+        assert!((g.max() - 33.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn graph_drops_the_oldest_when_full_and_stays_in_order() {
+        let mut g = FrameGraph::default();
+        // Fill past capacity with a rising ramp; the first ones must fall off.
+        for i in 0..(GRAPH_SAMPLES + 5) {
+            g.push(1.0 + i as f32);
+        }
+        let ordered = g.ordered();
+        assert_eq!(ordered.len(), GRAPH_SAMPLES);
+        // Oldest kept sample is the 6th pushed (1.0 + 5), newest is the last pushed.
+        assert!((ordered[0] - (1.0 + 5.0)).abs() < 1e-4, "oldest {}", ordered[0]);
+        assert!((*ordered.last().unwrap() - (1.0 + (GRAPH_SAMPLES + 4) as f32)).abs() < 1e-4);
+        // Still strictly increasing (order preserved through the wrap).
+        assert!(ordered.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn graph_ignores_non_frames() {
+        let mut g = FrameGraph::default();
+        g.push(f32::NAN);
+        g.push(-1.0);
+        g.push(0.0);
+        g.push(5000.0); // a pause, not a frame
+        assert!(g.ordered().is_empty());
+        g.push(16.7);
+        assert_eq!(g.ordered().len(), 1);
+    }
 }

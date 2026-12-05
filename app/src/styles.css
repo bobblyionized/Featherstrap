@@ -906,3 +906,35 @@ html.preview .launchwin { width: 440px; height: 190px; border-radius: 12px; over
 .cursor-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .cursor-foot .sub { font-size: 13px; }
 .cursor-foot .ghost { margin-left: auto; }
+
+/* ---------- texture packs (looks) ---------- */
+.packs {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--track) transparent;
+}
+.packcard {
+  flex: 0 0 168px;
+  text-align: left;
+  background: var(--slate);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 4px;
+  cursor: pointer;
+}
+.packcard:hover { border-color: var(--line-strong); }
+.packcard[aria-checked='true'] { background: var(--raised); border-color: var(--quill); }
+.packcard strong { font: 700 15px/1.2 var(--display); }
+.packcard .packdesc { color: var(--mist); font-size: 12.5px; min-height: 48px; }
+.packcard .packcost { color: var(--mist); font-size: 12px; }
+.cost-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.cost-free { background: #58d6a0; }
+.cost-light { background: var(--quill); }
+.cost-medium { background: var(--ember); }
+.cost-heavy { background: #e5705b; }
+.packnote { margin-top: 8px; }

@@ -23,10 +23,11 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    DispatchMessageW, EnumWindows, GetClientRect, GetCursorInfo, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, CURSORINFO, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 /// Makes the calling thread per-monitor DPI aware for as long as it lives, so every
@@ -319,6 +320,22 @@ pub(crate) fn monitor_refresh_hz(hwnd: HWND) -> f32 {
             mode.dmDisplayFrequency as f32
         } else {
             60.0
+        }
+    }
+}
+
+/// Best-effort: does the foreground program appear to be holding the mouse (first-person
+/// mouse lock), so a click will not reach the panel? Roblox hides the system cursor while
+/// the camera has the mouse; a hidden cursor is the signal. Not exact (a video player can
+/// hide it too), so it only drives a hint, never a behaviour.
+pub(crate) fn mouse_locked() -> bool {
+    const CURSOR_SHOWING: u32 = 0x0000_0001;
+    unsafe {
+        let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if GetCursorInfo(&mut info).is_ok() {
+            info.flags.0 & CURSOR_SHOWING == 0
+        } else {
+            false
         }
     }
 }

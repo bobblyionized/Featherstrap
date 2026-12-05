@@ -15,11 +15,16 @@ use std::sync::Arc;
 mod blur;
 mod capture;
 mod dump;
-mod panel;
+mod effect;
+mod hud;
+mod packstate;
+mod profile;
 mod session;
 mod stats;
 mod trail;
 mod win;
+
+pub use profile::{EffectProfile, PackInfo, PackState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corner {
@@ -31,7 +36,8 @@ pub enum Corner {
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Show the FPS / CPU / GPU / RAM readout.
+    /// Show the collapsible in-game panel (performance readout, frame-time graph, the
+    /// motion-blur toggle and the pack list).
     pub stats: bool,
     pub corner: Corner,
     /// Blend each frame with the previous ones (Minecraft-client style motion blur).
@@ -42,6 +48,34 @@ pub struct Options {
     pub blur_strength: f32,
     /// When set, append one CSV line per second: unix_ms,fps,frame_ms,low1_fps,cpu_pct,gpu_pct,ram_mb
     pub log_path: Option<PathBuf>,
+    /// The screen-effect profile to grade each frame with. Identity (the default) means no
+    /// effect passes at all. Overridden live by `pack_state.json` when a path is given.
+    pub effect: EffectProfile,
+    /// The live-state file the watcher writes (`pack_state.json`). When set, the overlay
+    /// polls it a few times a second and switches its effect and motion blur without a
+    /// relaunch. None: use the `effect`, `motion_blur` and `blur_strength` passed here.
+    pub pack_state_path: Option<PathBuf>,
+    /// The packs the in-game panel offers; clicking one applies its effect and writes the
+    /// choice back to `pack_state.json`. Empty: the panel shows no pack list.
+    pub packs: Vec<PackInfo>,
+    /// Draw the frame-time sparkline in the panel.
+    pub show_graph: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            stats: false,
+            corner: Corner::TopLeft,
+            motion_blur: false,
+            blur_strength: 0.0,
+            log_path: None,
+            effect: EffectProfile::identity(),
+            pack_state_path: None,
+            packs: Vec::new(),
+            show_graph: true,
+        }
+    }
 }
 
 /// Runs the overlay for the process `pid` on the calling thread. Blocks until the

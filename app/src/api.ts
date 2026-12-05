@@ -50,6 +50,16 @@ export interface Config {
   motionBlur: { enabled: boolean; strength: number };
   /** Leaving a game closes Roblox and reopens Featherstrap on Home. */
   returnHome: boolean;
+  /** The texture pack (look): a pack id from `packsList`. */
+  pack: string;
+}
+
+export interface Pack {
+  id: string;
+  name: string;
+  tier: number; // 0 (most potato) .. 10 (max quality)
+  cost: 'free' | 'light' | 'medium' | 'heavy';
+  description: string;
 }
 
 export interface InstallInfo {
@@ -301,6 +311,8 @@ export const cursorsList = () => call<CursorPreset[]>('cursors_list');
 
 /** Sets a cursor preset, or goes back to Roblox's own cursor with null. */
 export const cursorsUse = (id: string | null) => call<ModsInfo>('cursors_use', { id });
+
+export const packsList = () => call<Pack[]>('packs_list');
 
 // ---------- events ----------
 

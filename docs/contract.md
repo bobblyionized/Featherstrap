@@ -267,3 +267,57 @@ one, installs it and restarts. The page only shows what is happening.
 
 Event `update-status` → `{ state: "checking" | "none" | "downloading" | "installing" | "error"; version: string | null; message: string | null }`.
 `AppState.appVersion` is the running version.
+
+## Texture packs (looks)
+
+A pack is a named look with three parts, none touching the Roblox process: a graphics
+flavour (allowlisted flags + Roblox settings, applied at launch), an optional texture set
+(files laid over the version folder), and a screen-effect profile drawn by the overlay,
+live. Switching packs in game changes the effect instantly; graphics and textures apply at
+the next launch.
+
+```ts
+interface Pack {
+  id: string;          // "potato" ... "max"
+  name: string;
+  tier: number;        // 0 (most potato) .. 10 (max quality), for ordering
+  cost: "free" | "light" | "medium" | "heavy"; // rough FPS cost of its effects
+  description: string;
+}
+```
+
+`Config` gains `pack: string` (a pack id; default "classic"). Setting it goes through
+`save_config` like any other setting. Choosing the Maximum preset forces `pack: "potato"`,
+`motionBlur.enabled: false` and `overlay.enabled: false`.
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `packs_list` | – | `Pack[]` | Built in, lowest tier first. |
+
+### Overlay effect profile and live state
+
+The watcher hands the overlay each pack's effect profile; it also writes
+`pack_state.json` in the data folder, which the overlay watches so an in-game change
+takes effect without a relaunch:
+
+```jsonc
+// pack_state.json
+{ "pack": "dreamy", "motionBlur": true, "blurStrength": 0.5,
+  "effect": { "exposure": 0.1, "contrast": 0, "saturation": 0.18, "temperature": 0,
+              "tint": [0.03,-0.01,0.04], "vignette": 0.2, "sharpen": 0, "bloom": 0.55,
+              "bloomThreshold": 0.68, "softness": 0.14, "grain": 0 } }
+```
+
+All effect values are centred so every default is "do nothing". The overlay applies them
+as post-processing over the captured frame (grading in one pass; bloom adds passes). When
+the user picks a pack or toggles motion blur in the in-game panel, the overlay writes the
+new `pack` / `motionBlur` back into `pack_state.json`; the watcher mirrors the pack id into
+`config.json` so it sticks next launch.
+
+### In-game panel
+
+The overlay draws one collapsible panel over the game: the performance readout (FPS, frame
+time, 1% low, CPU, GPU, RAM, a frame-time graph), a motion-blur on/off toggle, and the pack
+list (click to switch). A small arrow tab at the screen edge expands or collapses it, and a
+hotkey shows or hides it. Collapsed, only the arrow takes clicks; expanded, the panel takes
+clicks and the rest stays click-through to the game.
