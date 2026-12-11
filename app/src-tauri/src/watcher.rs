@@ -92,21 +92,26 @@ pub fn run(b64: Option<&String>) -> i32 {
     session::recover_if_orphaned();
     // The first watcher owns the Windows-wide changes; later ones (extra Roblox windows) don't repeat them.
     let owner = multi::claim("Local\\Featherstrap_SessionOwner");
-    let sess = owner.as_ref().map(|_| session::Session::begin(&config, &player_exe));
 
     let since = SystemTime::now() - Duration::from_secs(2);
     let pid = match launch::spawn(&version_dir, args.uri.as_deref(), config.session.high_priority) {
         Ok(pid) => pid,
         Err(e) => {
             fail(format!("Windows couldn't start Roblox ({e})."));
-            if let Some(s) = sess {
-                s.end();
-            }
             return 1;
         }
     };
     fs_core::log(format!("roblox started, pid {pid}, owner={}", owner.is_some()));
     LastLaunch { token: args.token.clone(), pid, error: None }.write();
+
+    // The session-only Windows changes (process priority, GPU preference, "Best
+    // performance" power mode, background-app throttling) go on AFTER the client is up.
+    // The client redeems its short-lived roblox.com sign-in ticket within its first
+    // second, so nothing — not even a few hundred milliseconds of power-mode switching —
+    // may sit between the launch and the client starting, or the ticket expires and
+    // sign-in fails with a 403. These changes take effect for the rest of the session
+    // whenever during it they are applied.
+    let sess = owner.as_ref().map(|_| session::Session::begin(&config, &player_exe));
 
     let stop = Arc::new(AtomicBool::new(false));
 
@@ -284,6 +289,22 @@ pub fn run(b64: Option<&String>) -> i32 {
         let _ = t.join();
     }
     let _ = log_thread.join();
+
+    // The launch path never waits on the network now, so the install is kept current here
+    // instead: once the game (and, with multiple windows, every one of ours) has closed,
+    // a detached helper downloads any newer Roblox silently for next time. Started only by
+    // the session owner, after play, so it never competes with the game for bandwidth.
+    if owner.is_some() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .arg("--update")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+
     if reopen {
         // Everything is restored by now; show Home again.
         if let Ok(exe) = std::env::current_exe() {

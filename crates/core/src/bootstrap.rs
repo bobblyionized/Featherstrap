@@ -83,41 +83,61 @@ pub fn prepare(config: &Config, uri_channel: Option<&str>, progress: &(dyn Fn(Pr
         .unwrap_or(&config.channel)
         .to_string();
 
-    say("checking", "Checking for a Roblox update", None);
-    let http = deployment::client()?;
-    let (version, channel) = match deployment::latest(&http, &wanted_channel) {
-        Ok((v, ch)) => (v.client_version_upload, ch),
-        Err(e) => match installer::installed_version() {
-            // Offline or Roblox's servers are down: use what we have rather than refuse to launch.
-            Some(v) => {
-                crate::log(format!("version check failed ({e}); launching installed {v}"));
-                (v, wanted_channel.clone())
-            }
-            None => return Err(e.context("Couldn't reach Roblox to download the game. Check your internet connection.")),
-        },
-    };
-
-    let version_dir = if installer::is_installed(&version) {
-        installer::version_dir(&version)
-    } else {
-        let last_pct = AtomicI64::new(-1);
-        let report = |done: u64, total: u64, phase: &'static str| {
-            let frac = if total == 0 { 0.0 } else { done as f64 / total as f64 };
-            // Thousands of byte-level callbacks would flood the UI; send whole percents only.
-            let key = (frac * 100.0) as i64 + if phase == "installing" { 1000 } else { 0 };
-            if last_pct.swap(key, Ordering::SeqCst) != key {
-                let message = if phase == "downloading" {
-                    format!("Downloading Roblox ({} of {} MB)", done / 1_048_576, total / 1_048_576)
-                } else {
-                    "Unpacking Roblox".to_string()
+    // The roblox.com Play button hands the client a short-lived sign-in ticket; the client
+    // redeems it in its first second and quits with a 403 "Authentication Failed" if it has
+    // expired. So when a client is already installed we start it straight away and put no
+    // network round-trip on the path between the click and the client starting. (The watcher
+    // brings the install up to date in the background, once the game is running.) Only when
+    // nothing suitable is installed, or a non-default channel is asked for, do we go online.
+    let default_channel = wanted_channel.is_empty()
+        || wanted_channel.eq_ignore_ascii_case(deployment::DEFAULT_CHANNEL)
+        || wanted_channel.eq_ignore_ascii_case("live");
+    let ready = installer::installed_version().filter(|v| installer::is_installed(v));
+    let (version, channel, version_dir) = match (default_channel, ready) {
+        (true, Some(v)) => {
+            let dir = installer::version_dir(&v);
+            (v, config.channel.clone(), dir)
+        }
+        _ => {
+            say("checking", "Checking for a Roblox update", None);
+            let http = deployment::client()?;
+            let (version, channel) = match deployment::latest(&http, &wanted_channel) {
+                Ok((v, ch)) => (v.client_version_upload, ch),
+                Err(e) => match installer::installed_version() {
+                    // Offline or Roblox's servers are down: use what we have rather than refuse to launch.
+                    Some(v) => {
+                        crate::log(format!("version check failed ({e}); launching installed {v}"));
+                        (v, wanted_channel.clone())
+                    }
+                    None => {
+                        return Err(e.context("Couldn't reach Roblox to download the game. Check your internet connection."))
+                    }
+                },
+            };
+            let version_dir = if installer::is_installed(&version) {
+                installer::version_dir(&version)
+            } else {
+                let last_pct = AtomicI64::new(-1);
+                let report = |done: u64, total: u64, phase: &'static str| {
+                    let frac = if total == 0 { 0.0 } else { done as f64 / total as f64 };
+                    // Thousands of byte-level callbacks would flood the UI; send whole percents only.
+                    let key = (frac * 100.0) as i64 + if phase == "installing" { 1000 } else { 0 };
+                    if last_pct.swap(key, Ordering::SeqCst) != key {
+                        let message = if phase == "downloading" {
+                            format!("Downloading Roblox ({} of {} MB)", done / 1_048_576, total / 1_048_576)
+                        } else {
+                            "Unpacking Roblox".to_string()
+                        };
+                        progress(Progress { stage: phase, message, fraction: Some(frac) });
+                    }
                 };
-                progress(Progress { stage: phase, message, fraction: Some(frac) });
-            }
-        };
-        say("downloading", "Downloading Roblox", Some(0.0));
-        let dir = installer::install(&http, &channel, &version, &report)?;
-        cache::clean_versions(Some(&version));
-        dir
+                say("downloading", "Downloading Roblox", Some(0.0));
+                let dir = installer::install(&http, &channel, &version, &report)?;
+                cache::clean_versions(Some(&version));
+                dir
+            };
+            (version, channel, version_dir)
+        }
     };
     State { installed_version: Some(version.clone()), channel: channel.clone() }.save();
 
@@ -148,7 +168,12 @@ pub fn prepare(config: &Config, uri_channel: Option<&str>, progress: &(dyn Fn(Pr
     if let Err(e) = robloxsettings::apply_frame_cap(config.graphics.frame_cap) {
         crate::log(format!("frame cap not written: {e}"));
     }
-    let restore = |rel: &str| installer::restore_file(&http, &channel, &version, rel);
+    // Reverting a removed mod re-downloads one package; the client is built only if that
+    // actually happens, so the common (no mod change) launch stays fully offline.
+    let restore = |rel: &str| {
+        let http = deployment::client()?;
+        installer::restore_file(&http, &channel, &version, rel)
+    };
     match mods::apply(&version_dir, &restore) {
         Ok(n) if n > 0 => crate::log(format!("{n} mod file(s) applied")),
         Ok(_) => {}
@@ -158,6 +183,30 @@ pub fn prepare(config: &Config, uri_channel: Option<&str>, progress: &(dyn Fn(Pr
         cache::clean_logs(3);
     }
     Ok(Prepared { version, version_dir, channel })
+}
+
+/// Downloads the current Roblox for the configured channel if it is not already installed,
+/// then drops older versions. The launch path no longer checks for updates (the roblox.com
+/// sign-in ticket is too short-lived to wait on the network), so this keeps the install
+/// current out of band — the watcher starts it, via `--update`, once a session has ended.
+pub fn update_latest() -> anyhow::Result<()> {
+    let config = crate::config::Config::load().sanitized();
+    let http = deployment::client()?;
+    let (v, ch) = deployment::latest(&http, &config.channel)?;
+    let id = v.client_version_upload;
+    if installer::is_installed(&id) {
+        return Ok(());
+    }
+    crate::log(format!("updating Roblox to {id} for next launch"));
+    let noop = |_: u64, _: u64, _: &'static str| {};
+    installer::install(&http, &ch, &id, &noop)?;
+    State { installed_version: Some(id.clone()), channel: ch }.save();
+    // Reclaim space, but never delete a version a client is still running from.
+    if crate::process::running_under(installer::PLAYER_EXE, &paths::versions()).is_empty() {
+        cache::clean_versions(Some(&id));
+    }
+    crate::log(format!("Roblox {id} ready for next launch"));
+    Ok(())
 }
 
 /// What the watcher writes once Roblox has (or has not) started, for the launcher to read.

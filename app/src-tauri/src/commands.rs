@@ -368,6 +368,23 @@ pub fn start_launch(app: AppHandle, uri: Option<String>) {
     });
 }
 
+/// Launches without a window, for the roblox.com Play path when a client is already
+/// installed. Spinning up a WebView2 progress window costs a second or more on a weak PC,
+/// and Roblox's one-time sign-in ticket does not survive that delay (the client redeems it
+/// in its first second and quits with a 403 otherwise). Returns a process exit code.
+pub fn do_launch_headless(uri: Option<String>) -> i32 {
+    session::recover_if_orphaned();
+    protocol::heal(&exe());
+    let noop = |_p: Progress| {};
+    match do_launch(&noop, uri) {
+        Ok(()) => 0,
+        Err(e) => {
+            fs_core::log(format!("launch failed: {e:#}"));
+            1
+        }
+    }
+}
+
 fn do_launch(emit: &(dyn Fn(Progress) + Sync), uri: Option<String>) -> anyhow::Result<()> {
     let config = Config::load().sanitized();
     let uri = uri.filter(|u| launch::is_launch_uri(u));

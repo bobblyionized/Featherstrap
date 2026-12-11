@@ -15,6 +15,19 @@ enum Mode {
     Launch(Option<String>),
 }
 
+/// Decides how a Play launch should run. When a client is already installed we start it
+/// headless — no WebView2 progress window — because that window takes a second or more to
+/// appear on a weak PC and Roblox's one-time roblox.com sign-in ticket does not survive the
+/// wait (the client redeems it within its first second, and a late redeem is a 403
+/// "Authentication Failed"). Only a first-time install, which must show download progress,
+/// opens a window.
+fn launch_mode(uri: Option<String>) -> Mode {
+    if fs_core::installer::installed_version().is_some() {
+        std::process::exit(commands::do_launch_headless(uri));
+    }
+    Mode::Launch(uri)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match args.first().map(String::as_str) {
@@ -22,6 +35,12 @@ fn main() {
         Some("--unregister") => {
             fs_core::session::recover_if_orphaned();
             let _ = fs_core::protocol::unregister();
+            return;
+        }
+        Some("--update") => {
+            // Background helper the watcher starts after a session: download a newer Roblox
+            // for next time. Silent; never on the launch path.
+            let _ = fs_core::bootstrap::update_latest();
             return;
         }
         Some("--register") => {
@@ -33,8 +52,8 @@ fn main() {
             }
             return;
         }
-        Some("-player") => Mode::Launch(args.get(1).cloned()),
-        Some(a) if fs_core::launch::is_launch_uri(a) => Mode::Launch(Some(a.to_string())),
+        Some("-player") => launch_mode(args.get(1).cloned()),
+        Some(a) if fs_core::launch::is_launch_uri(a) => launch_mode(Some(a.to_string())),
         _ => Mode::Main,
     };
 
