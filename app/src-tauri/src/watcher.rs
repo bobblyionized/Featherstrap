@@ -92,7 +92,6 @@ pub fn run(b64: Option<&String>) -> i32 {
     session::recover_if_orphaned();
     // The first watcher owns the Windows-wide changes; later ones (extra Roblox windows) don't repeat them.
     let owner = multi::claim("Local\\Featherstrap_SessionOwner");
-    let _singleton = config.multi_instance.then(multi::hold);
     let sess = owner.as_ref().map(|_| session::Session::begin(&config, &player_exe));
 
     let since = SystemTime::now() - Duration::from_secs(2);
@@ -110,6 +109,28 @@ pub fn run(b64: Option<&String>) -> i32 {
     LastLaunch { token: args.token.clone(), pid, error: None }.write();
 
     let stop = Arc::new(AtomicBool::new(false));
+
+    // Multi-instance: hold Roblox's singleton so a second window can open. Grab it only
+    // AFTER this client is up. Holding it before the client starts makes the client think
+    // it is a second instance, which breaks the roblox.com Play sign-in — the client's
+    // WebLogin ticket redeem returns 403 and it quits with "Authentication Failed". The
+    // client checks the singleton once at startup (within ~1s), so a short wait is safe.
+    let singleton_thread = config.multi_instance.then(|| {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            for _ in 0..16 {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _hold = multi::hold();
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
+    });
+
     // Set by the log reader when the player has left a game and stayed out of one.
     let go_home = Arc::new(AtomicBool::new(false));
     // Coming home only makes sense for a launch that went straight into a game. Someone
@@ -259,6 +280,9 @@ pub fn run(b64: Option<&String>) -> i32 {
         let _ = t.join();
     }
     let _ = pack_mirror_thread.join();
+    if let Some(t) = singleton_thread {
+        let _ = t.join();
+    }
     let _ = log_thread.join();
     if reopen {
         // Everything is restored by now; show Home again.
